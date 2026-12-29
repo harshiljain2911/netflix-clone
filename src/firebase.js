@@ -1,50 +1,50 @@
-import { initializeApp, getApps, getApp } from "firebase/app";
-import { getAuth } from "firebase/auth";
-import { getFirestore, enableIndexedDbPersistence } from "firebase/firestore";
-import { getAnalytics, isSupported } from "firebase/analytics";
+// This module is imported only when a separate Firebase test project is enabled.
+import { initializeApp } from 'firebase/app'
+import {
+  getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword,
+  signOut, signInWithPopup, GoogleAuthProvider, updateProfile
+} from 'firebase/auth'
+import { getFirestore, doc, onSnapshot, runTransaction } from 'firebase/firestore'
+import { applyChange, readLibrary } from './utils/library'
 
-/**
- * FIREBASE SETUP GUIDE:
- * If you get an 'auth/configuration-not-found' error, it means you have not enabled the Email/Password provider.
- * 1. Go to your Firebase Console -> Build -> Authentication
- * 2. Click "Get Started"
- * 3. Go to the "Sign-in method" tab
- * 4. Click "Email/Password", enable it, and save.
- * 
- * ALSO: Enable Firestore Database to use "My List".
- */
-
-// Ensure your .env file defines these exact VITE_ variables correctly.
-const firebaseConfig = {
+const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
-  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID // Optional for Analytics
-};
+}
+if (!Object.values(config).every(Boolean)) throw new Error('Incomplete Firebase setup')
+const app = initializeApp(config)
+const auth = getAuth(app)
+const db = getFirestore(app)
 
-console.log("Firebase Config Initialization Data: ", firebaseConfig);
+// Auth never writes a library. Existing users keep their data when returning.
+export const observe = (setUser, fail) => onAuthStateChanged(auth, setUser, fail)
+export const signUp = (email, password) => createUserWithEmailAndPassword(auth, email, password)
+export const logIn = (email, password) => signInWithEmailAndPassword(auth, email, password)
+export const googleSignIn = () => signInWithPopup(auth, new GoogleAuthProvider())
+export const logOut = () => signOut(auth)
+export async function rename(displayName, photoURL) {
+  const user = auth.currentUser
+  await updateProfile(user, { displayName, photoURL })
+  return { ...user, uid: user.uid, email: user.email, displayName, photoURL }
+}
 
-// Ensure Firebase is initialized only once to prevent redundant initialization errors
-const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
-export const auth = getAuth(app);
-export const db = getFirestore(app);
+function reference({ uid, profile, live }) {
+  const base = doc(db, 'users', uid)
+  if (live && profile === 'main') return base
+  return doc(base, 'profiles', (live ? 'live-' : 'demo-') + profile)
+}
 
-// Enable Offline Persistence for Phase 8 Scale
-enableIndexedDbPersistence(db).catch((err) => {
-    if (err.code == 'failed-precondition') {
-        console.warn('Multiple tabs open, offline persistence can only be enabled in one tab at a time.');
-    } else if (err.code == 'unimplemented') {
-        console.warn('The current browser does not support all of the features required to enable persistence');
-    }
-});
+export function subscribe(scope, show, fail) {
+  return onSnapshot(reference(scope), snap => show(readLibrary(snap.data())), fail)
+}
 
-// Initialize Analytics (Phase 6)
-export let analytics = null;
-isSupported().then((supported) => {
-    if (supported) {
-        analytics = getAnalytics(app);
-    }
-});
+export function change(scope, item, action) {
+  const ref = reference(scope)
+  return runTransaction(db, async transaction => {
+    const current = await transaction.get(ref)
+    const next = applyChange(current.data(), item, action)
+    transaction.set(ref, next, { mergeFields: ['savedShows', 'watchHistory', 'ratings'] })
+  })
+}
