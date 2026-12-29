@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { preview } from 'vite'
+import process from 'node:process'
+
+const server = await preview({ preview: { host: '127.0.0.1', port: 4176 } })
+const url = server.resolvedUrls.local[0]
+let browser
+try {
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
+  for (const width of [390, 1440]) {
+    const page = await browser.newPage({ viewport: { width, height: 844 }, reducedMotion: 'reduce' })
+    page.setDefaultTimeout(6000)
+    const errors = []
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()) })
+    await page.route('**/*', route => {
+      if (route.request().url().startsWith(url)) return route.continue()
+      errors.push('Unexpected external request')
+      return route.abort()
+    })
+    const button = name => page.getByRole('button', { name, exact: true }).first()
+    const link = name => page.getByRole('link', { name, exact: true }).first()
+    const heading = name => page.getByRole('heading', { name, exact: true }).first().waitFor()
+    async function fits() {
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    }
+
+    await page.goto(url)
+    await button('Enter demo →').click()
+    await button('Explorer').click()
+    await heading('Last Light')
+    await fits()
+    await link('More info').click()
+    await heading('Cast')
+    await button('Add to My List').click()
+    await button('Remove from My List').waitFor()
+    await link('Preview').click()
+    await button('Play').click()
+    await button('Pause').click()
+    await link('Home').click()
+    await heading('Recent previews')
+    await button('Clear from history').click()
+    await heading('Because of your library')
+    await link('My List').click()
+    await button('Like Last Light').click()
+    await page.reload()
+    await link('Last Light').waitFor()
+    assert.equal(await button('Like Last Light').getAttribute('aria-pressed'), 'true')
+    await link('Profiles').click()
+    await button('Guest').click()
+    await link('My List').click()
+    await page.getByText('Add a title', { exact: false }).waitFor()
+    await link('Profiles').click()
+    await button('Explorer').click()
+    await link('My List').click()
+    await button('Remove Last Light').click()
+    await page.getByText('Add a title', { exact: false }).waitFor()
+    const search = page.getByRole('searchbox')
+    await search.fill('Sky')
+    await page.getByRole('region', { name: 'Suggestions' }).getByText('Skybound').waitFor()
+    await search.press('Enter')
+    await link('Skybound').click()
+    await heading('Skybound')
+    assert.ok(page.url().endsWith('/title/tv/1'))
+    await search.fill('e')
+    await search.press('Enter')
+    await button('Load more').click()
+    await page.locator('article').nth(4).waitFor()
+    await fits()
+    await search.fill('nothing & more')
+    await search.press('Enter')
+    await page.getByText('No matching titles.', { exact: false }).waitFor()
+    await page.goto(url + 'title/tv/999')
+    await page.getByRole('alert').waitFor()
+    await link('Account').click()
+    await page.getByLabel('Main profile name').fill('Tester')
+    await button('Avatar 3').click()
+    await button('Save changes').click()
+    await page.getByText('Account updated').waitFor()
+    await button('Sign out').first().click()
+    await button('Enter demo →').click()
+    await button('Tester').waitFor()
+    await fits()
+    assert.deepEqual(errors, [])
+    console.log('Chromium passed at ' + width + 'px')
+    await page.close()
+  }
+} finally {
+  await browser?.close()
+  await server.close()
+}
